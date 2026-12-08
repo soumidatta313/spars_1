@@ -1,22 +1,21 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { users } from '../db/schema.ts';
-import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
-const FALLBACK_SECRET = crypto
-  .createHash('sha256')
-  .update(
-    `${firebaseConfig.projectId}:${firebaseConfig.appId}:${process.env.GEMINI_API_KEY || 'meridian-local-secret'}`
-  )
-  .digest('hex');
+declare global {
+  var _sessionFallbackSecret: string | undefined;
+}
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : FALLBACK_SECRET;
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  if (!globalThis._sessionFallbackSecret) {
+    globalThis._sessionFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return globalThis._sessionFallbackSecret;
 }
 
 class AuthTokenError extends Error {
@@ -109,66 +108,14 @@ function parseAndVerifySessionToken(token: string): SessionPayload {
   return parsed;
 }
 
-export async function getOrCreateFirebaseUser(
-  uid: string,
-  email: string,
-  fullName?: string,
-  avatarUrl?: string
-) {
-  try {
-    const existing = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
-    if (existing.length > 0) {
-      return existing[0];
-    }
-
-    const byEmail = await db.select().from(users).where(eq(users.email, email)).limit(1);
-    if (byEmail.length > 0) {
-      const updated = await db
-        .update(users)
-        .set({
-          uid,
-          avatarUrl: avatarUrl || byEmail[0].avatarUrl,
-          fullName: byEmail[0].fullName || fullName || email.split('@')[0],
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, byEmail[0].id))
-        .returning();
-      return updated[0];
-    }
-
-    const inserted = await db
-      .insert(users)
-      .values({
-        uid,
-        email,
-        fullName: fullName || email.split('@')[0],
-        avatarUrl: avatarUrl || null,
-        role: 'pending',
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
-          email,
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-
-    return inserted[0];
-  } catch (error) {
-    console.error('Database error in getOrCreateFirebaseUser:', error);
-    throw new Error('Failed to synchronize user account.', { cause: error });
-  }
-}
-
 export type DbUser = typeof users.$inferSelect;
 
 export interface AuthRequest extends Request {
   dbUser?: DbUser;
-  authProvider?: 'firebase' | 'session';
+  authProvider?: 'session';
 }
 
-async function resolveAuthUser(authHeader?: string): Promise<{ user: DbUser; provider: 'firebase' | 'session' } | null> {
+async function resolveAuthUser(authHeader?: string): Promise<{ user: DbUser; provider: 'session' } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
   }
@@ -177,37 +124,12 @@ async function resolveAuthUser(authHeader?: string): Promise<{ user: DbUser; pro
     return null;
   }
 
-  if (token.startsWith('mt_')) {
-    const payload = parseAndVerifySessionToken(token);
-    const rows = await db.select().from(users).where(eq(users.uid, payload.uid)).limit(1);
-    if (rows.length === 0) {
-      throw new AuthTokenError('User account for this session no longer exists. Please sign in again.');
-    }
-    return { user: rows[0], provider: 'session' };
+  const payload = parseAndVerifySessionToken(token);
+  const rows = await db.select().from(users).where(eq(users.uid, payload.uid)).limit(1);
+  if (rows.length === 0) {
+    throw new AuthTokenError('User account for this session no longer exists. Please sign in again.');
   }
-
-  let decoded;
-  try {
-    decoded = await adminAuth.verifyIdToken(token);
-  } catch (err) {
-    const code = (err as { code?: string })?.code;
-    if (code === 'auth/id-token-expired') {
-      throw new AuthTokenError('Authentication token expired. Please refresh or sign in again.');
-    }
-    if (code === 'auth/id-token-revoked') {
-      throw new AuthTokenError('Authentication session was revoked. Please sign in again.');
-    }
-    throw new AuthTokenError('Invalid or expired authentication token.');
-  }
-
-  const email = decoded.email || `${decoded.uid}@firebase.local`;
-  const user = await getOrCreateFirebaseUser(
-    decoded.uid,
-    email,
-    decoded.name,
-    decoded.picture
-  );
-  return { user, provider: 'firebase' };
+  return { user: rows[0], provider: 'session' };
 }
 
 export const requireAuth = async (

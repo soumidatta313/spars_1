@@ -22,7 +22,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     user,
     loginWithEmail,
     registerWithEmail,
-    loginWithGoogle,
     completePendingRole,
   } = useAuth();
 
@@ -33,13 +32,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [recoveryToken, setRecoveryToken] = useState('');
-  const [issuedRecoveryToken, setIssuedRecoveryToken] = useState<string | null>(null);
+  const [recoveryRequested, setRecoveryRequested] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Pending Google user role completion state
+  // Pending account role completion state
   if (user && user.role === 'pending') {
     return (
       <div className="min-h-screen bg-[#F7F6F2] flex items-center justify-center p-6">
@@ -160,32 +159,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const signedIn = await loginWithGoogle(
-        mode === 'signup' ? role : undefined,
-        mode === 'signup' && role === 'recruiter' ? companyName : undefined
-      );
-      if (signedIn.role === 'recruiter' || signedIn.role === 'candidate') {
-        onAuthComplete(signedIn.role);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      if (!issuedRecoveryToken) {
-        const res = await apiFetch<{ message: string; recoveryToken?: string }>(
+      if (!recoveryRequested) {
+        const res = await apiFetch<{ message: string }>(
           '/api/auth/forgot-password',
           {
             method: 'POST',
@@ -193,17 +174,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           }
         );
         setNotice(res.message);
-        if (res.recoveryToken) {
-          setIssuedRecoveryToken(res.recoveryToken);
-          setRecoveryToken(res.recoveryToken);
-        }
+        setRecoveryRequested(true);
       } else {
         const res = await apiFetch<{ message: string }>('/api/auth/reset-password', {
           method: 'POST',
           body: JSON.stringify({ email, token: recoveryToken, newPassword }),
         });
         setNotice(res.message);
-        setIssuedRecoveryToken(null);
+        setRecoveryRequested(false);
+        setRecoveryToken('');
+        setNewPassword('');
         setMode('signin');
       }
     } catch (err) {
@@ -286,11 +266,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
               <div className="space-y-1">
                 <p>{notice}</p>
-                {issuedRecoveryToken && (
-                  <p className="font-mono text-xs break-all">
-                    Verification token: {issuedRecoveryToken}
-                  </p>
-                )}
               </div>
             </div>
           )}
@@ -311,7 +286,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 />
               </div>
 
-              {issuedRecoveryToken && (
+              {recoveryRequested && (
                 <>
                   <div>
                     <label className="block text-xs font-medium text-[#263238] mb-1.5">
@@ -322,6 +297,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       required
                       value={recoveryToken}
                       onChange={(e) => setRecoveryToken(e.target.value)}
+                      placeholder="Paste recovery token"
                       className="w-full px-3.5 py-2.5 text-sm font-mono border border-[#D4D1C7] rounded-lg focus:outline-none focus:border-[#17243A]"
                     />
                   </div>
@@ -348,7 +324,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               >
                 <KeyRound className="w-4 h-4" />
                 <span>
-                  {issuedRecoveryToken ? 'Update Password' : 'Generate Recovery Token'}
+                  {recoveryRequested ? 'Update Password' : 'Request Recovery Token'}
                 </span>
               </button>
 
@@ -356,7 +332,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 type="button"
                 onClick={() => {
                   setMode('signin');
-                  setIssuedRecoveryToken(null);
+                  setRecoveryRequested(false);
                   setError(null);
                   setNotice(null);
                 }}
@@ -405,39 +381,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   </button>
                 </div>
               )}
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleGoogleSignIn}
-                className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 text-sm font-medium text-[#17243A] bg-white border border-[#D4D1C7] hover:bg-[#F7F6F2] rounded-lg transition-colors disabled:opacity-60"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                  />
-                </svg>
-                <span>Continue with Google</span>
-              </button>
-
-              <div className="relative flex py-1 items-center">
-                <div className="flex-grow border-t border-[#E4E2DA]" />
-                <span className="shrink mx-3 text-xs text-[#7A8491]">or with email</span>
-                <div className="flex-grow border-t border-[#E4E2DA]" />
-              </div>
 
               <form onSubmit={handleEmailSubmit} className="space-y-4">
                 {mode === 'signup' && (

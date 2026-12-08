@@ -1,16 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  onIdTokenChanged,
-  signInWithPopup,
-  signOut as firebaseSignOut,
-} from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import {
-  apiFetch,
-  getAuthToken,
-  getStoredSessionToken,
-  setAuthToken,
-} from '../lib/api.ts';
+import { apiFetch, getAuthToken, setAuthToken } from '../lib/api.ts';
 import type { AuthUser, CandidateProfile, Company, UserRole } from '../types.ts';
 
 interface AuthContextValue {
@@ -27,10 +16,6 @@ interface AuthContextValue {
     role: 'recruiter' | 'candidate';
     companyName?: string;
   }) => Promise<AuthUser>;
-  loginWithGoogle: (
-    intendedRole?: 'recruiter' | 'candidate',
-    companyName?: string
-  ) => Promise<AuthUser>;
   completePendingRole: (
     role: 'recruiter' | 'candidate',
     companyName?: string
@@ -72,37 +57,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   useEffect(() => {
-    const unsub = onIdTokenChanged(auth, async (fbUser) => {
-      if (fbUser) {
-        try {
-          const token = await fbUser.getIdToken();
-          setAuthToken(token);
-          await refreshSession();
-        } catch {
-          setAuthToken(null);
-          setUser(null);
-        }
-      } else {
-        const activeToken = getAuthToken();
-        const storedSession = getStoredSessionToken();
-        const sessionToken =
-          activeToken && activeToken.startsWith('mt_')
-            ? activeToken
-            : storedSession;
-        if (sessionToken) {
-          setAuthToken(sessionToken);
-          await refreshSession();
-        } else {
-          setAuthToken(null);
-          setUser(null);
-          setCompany(null);
-          setCandidateProfile(null);
-          setUnreadNotificationsCount(0);
-        }
+    const init = async () => {
+      const token = getAuthToken();
+      if (token) {
+        await refreshSession();
       }
       setLoading(false);
-    });
-    return () => unsub();
+    };
+    void init();
   }, [refreshSession]);
 
   const loginWithEmail = async (email: string, password: string) => {
@@ -137,25 +99,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     return res.user;
   };
 
-  const loginWithGoogle = async (
-    intendedRole?: 'recruiter' | 'candidate',
-    companyName?: string
-  ) => {
-    const cred = await signInWithPopup(auth, googleAuthProvider);
-    const idToken = await cred.user.getIdToken();
-    setAuthToken(idToken);
-    const syncRes = await apiFetch<{ user: AuthUser }>('/api/auth/google-sync', {
-      method: 'POST',
-      body: JSON.stringify({
-        role: intendedRole,
-        fullName: cred.user.displayName || undefined,
-        companyName,
-      }),
-    });
-    await refreshSession();
-    return syncRes.user;
-  };
-
   const completePendingRole = async (
     role: 'recruiter' | 'candidate',
     companyName?: string
@@ -170,11 +113,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const logout = async () => {
     setAuthToken(null);
-    try {
-      await firebaseSignOut(auth);
-    } catch {
-      // Ignore if signed in via server session
-    }
     setUser(null);
     setCompany(null);
     setCandidateProfile(null);
@@ -191,7 +129,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         loading,
         loginWithEmail,
         registerWithEmail,
-        loginWithGoogle,
         completePendingRole,
         logout,
         refreshSession,

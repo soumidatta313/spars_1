@@ -291,8 +291,7 @@ app.post('/api/auth/login', async (req, res) => {
 
     if (rows.length === 0 || !rows[0].passwordHash) {
       return res.status(401).json({
-        error:
-          'Invalid credentials. If you originally signed up with Google, please use Continue with Google.',
+        error: 'Invalid email or password.',
       });
     }
 
@@ -306,46 +305,6 @@ app.post('/api/auth/login', async (req, res) => {
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Failed to sign in.' });
-  }
-});
-
-app.post('/api/auth/google-sync', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const user = req.dbUser!;
-    const { role, fullName, companyName } = req.body as {
-      role?: string;
-      fullName?: string;
-      companyName?: string;
-    };
-
-    let updatedUser = user;
-    if (
-      (role === 'recruiter' || role === 'candidate') &&
-      (user.role === 'pending' || user.role !== role)
-    ) {
-      // Only allow setting role if pending (prevent silent role switching on existing account)
-      const targetRole = user.role === 'pending' ? role : user.role;
-      const [row] = await db
-        .update(users)
-        .set({
-          role: targetRole,
-          fullName: fullName?.trim() || user.fullName,
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, user.id))
-        .returning();
-      updatedUser = row;
-      if (targetRole === 'recruiter' || targetRole === 'candidate') {
-        await ensureRoleProvisioned(updatedUser, targetRole, companyName);
-      }
-    } else if (updatedUser.role === 'recruiter' || updatedUser.role === 'candidate') {
-      await ensureRoleProvisioned(updatedUser, updatedUser.role, companyName);
-    }
-
-    res.json({ user: sanitizeUser(updatedUser) });
-  } catch (error) {
-    console.error('Google sync error:', error);
-    res.status(500).json({ error: 'Failed to synchronize Google account.' });
   }
 });
 
@@ -363,29 +322,28 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       .where(eq(users.email, normalizedEmail))
       .limit(1);
 
-    if (rows.length === 0) {
-      return res.json({
-        message:
-          'If an account exists for that email, a password recovery token has been generated.',
-      });
+    if (rows.length > 0) {
+      const rawToken = crypto.randomBytes(24).toString('hex');
+      const tokenHash = hashResetToken(rawToken);
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+      await db
+        .update(users)
+        .set({
+          resetTokenHash: tokenHash,
+          resetTokenExpiresAt: expiresAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, rows[0].id));
+
+      console.info(
+        `[Password Reset] Recovery token generated for ${normalizedEmail}: ${rawToken}`
+      );
     }
 
-    const rawToken = crypto.randomBytes(24).toString('hex');
-    const tokenHash = hashResetToken(rawToken);
-    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
-
-    await db
-      .update(users)
-      .set({
-        resetTokenHash: tokenHash,
-        resetTokenExpiresAt: expiresAt,
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, rows[0].id));
-
     res.json({
-      message: 'Recovery code generated. Use the verification token below within 30 minutes.',
-      recoveryToken: rawToken,
+      message:
+        'If an account exists for that email, a password recovery token has been generated. Check server logs or contact your administrator.',
     });
   } catch (error) {
     console.error('Forgot password error:', error);

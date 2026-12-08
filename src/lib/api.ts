@@ -1,59 +1,10 @@
-import { auth } from './firebase.ts';
-
-const SESSION_STORAGE_KEY = 'meridian_session_token';
 let inMemoryToken: string | null = null;
 
 export function setAuthToken(token: string | null) {
-  inMemoryToken = token;
-  try {
-    if (token && token.startsWith('mt_')) {
-      sessionStorage.setItem(SESSION_STORAGE_KEY, token);
-    } else {
-      sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-}
-
-export function getStoredSessionToken(): string | null {
-  try {
-    const stored = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    return stored && stored.startsWith('mt_') ? stored : null;
-  } catch {
-    return null;
-  }
+  inMemoryToken = token && token.startsWith('mt_') ? token : null;
 }
 
 export function getAuthToken(): string | null {
-  return inMemoryToken;
-}
-
-async function resolveBearerToken(forceRefresh = false): Promise<string | null> {
-  if (!forceRefresh && inMemoryToken) {
-    if (inMemoryToken.startsWith('mt_') || !auth.currentUser) {
-      return inMemoryToken;
-    }
-  }
-
-  if (auth.currentUser && (!inMemoryToken || !inMemoryToken.startsWith('mt_'))) {
-    try {
-      const freshToken = await auth.currentUser.getIdToken(forceRefresh);
-      inMemoryToken = freshToken;
-      return freshToken;
-    } catch {
-      return inMemoryToken;
-    }
-  }
-
-  if (!inMemoryToken) {
-    const stored = getStoredSessionToken();
-    if (stored) {
-      inMemoryToken = stored;
-      return stored;
-    }
-  }
-
   return inMemoryToken;
 }
 
@@ -61,29 +12,21 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const runRequest = async (forceRefresh: boolean) => {
-    const headers = new Headers(options.headers || {});
-    const token = await resolveBearerToken(forceRefresh);
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-    if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    return fetch(path, {
-      ...options,
-      headers,
-    });
-  };
+  const headers = new Headers(options.headers || {});
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
 
-  let res = await runRequest(false);
+  const res = await fetch(path, {
+    ...options,
+    headers,
+  });
 
-  if (res.status === 401) {
-    if (auth.currentUser && (!inMemoryToken || !inMemoryToken.startsWith('mt_'))) {
-      res = await runRequest(true);
-    } else if (inMemoryToken?.startsWith('mt_')) {
-      setAuthToken(null);
-    }
+  if (res.status === 401 && inMemoryToken) {
+    setAuthToken(null);
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -103,19 +46,12 @@ export async function apiFetch<T>(
 }
 
 export async function downloadResumeFile(resumeId: number, fileName: string) {
-  const fetchDownload = async (forceRefresh: boolean) => {
-    const headers = new Headers();
-    const token = await resolveBearerToken(forceRefresh);
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-    return fetch(`/api/resumes/${resumeId}/download`, { headers });
-  };
-
-  let res = await fetchDownload(false);
-  if (res.status === 401 && auth.currentUser && (!inMemoryToken || !inMemoryToken.startsWith('mt_'))) {
-    res = await fetchDownload(true);
+  const headers = new Headers();
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
+
+  const res = await fetch(`/api/resumes/${resumeId}/download`, { headers });
   if (!res.ok) {
     throw new Error('Unable to download resume file.');
   }

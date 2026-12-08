@@ -100,7 +100,7 @@ const AppRouter: React.FC = () => {
     );
   }
 
-  // Force role onboarding if signed in with Google as pending
+  // Force role onboarding if account role is pending
   if (user && user.role === 'pending') {
     return (
       <AuthPage
